@@ -13,7 +13,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&family=Zen+Maru+Gothic:wght@500;700;900&display=swap" rel="stylesheet" />
 <style>
   /* ============================================================
-     Order Card v0.9.7
+     Order Card v0.9.9
      色を変えたいときは、まずこの :root の変数を触ってください。
      ============================================================ */
   :root{
@@ -776,6 +776,14 @@
         <h2>参加者 <span class="count" id="playerCount"></span></h2>
         <div id="playerList"></div>
         <button class="add-btn" id="openMembersBtn" type="button">メンバーを編集<span style="display:block;font-size:12px;font-weight:700;opacity:.75;margin-top:2px">順番・追加・名前変更・離脱／復帰</span></button>
+        <button class="add-btn" id="restoreBtn" type="button" style="display:none">記録が消えた？引き継ぎファイルから復元</button>
+        <div id="resumeGameBox" style="display:none;margin-top:12px">
+          <p class="hint" id="resumeGameText"></p>
+          <div class="history-actions">
+            <button type="button" class="mini-btn save" id="resumeGameBtn">途中のゲームを再開する</button>
+            <button type="button" class="mini-btn delete" id="discardGameBtn">破棄する</button>
+          </div>
+        </div>
         <p class="error-msg" id="setupError" role="alert"></p>
       </div>
 
@@ -904,7 +912,7 @@
 
     <div class="panel backup-panel">
       <h3>データの引き継ぎ</h3>
-      <p class="score-rule">全セッションの成績（個人点・履歴・離脱状態）とお題リストをJSONで書き出します。別の端末やアプリ版で読み込むと、既存の記録と重複しないよう合体します。</p>
+      <p class="score-rule">全セッションの成績（個人点・履歴・離脱状態）とお題リストをJSONで書き出します。アプリを消してしまった場合も、再インストール後にこのファイルを読み込めば復元できます。別の端末やアプリ版で読み込むと、既存の記録と重複しないよう合体します。</p>
       <div class="history-actions">
         <button type="button" class="mini-btn save" id="backupExportBtn">JSONを書き出す</button>
         <button type="button" class="mini-btn" id="backupImportBtn">JSONファイルを読み込む</button>
@@ -1018,10 +1026,11 @@
     <div class="result-actions" id="resultActions" style="display:none">
       <button class="primary-btn" id="replayBtn" type="button">同じメンバーでもう1回<span style="display:block;font-size:13px;font-weight:700;opacity:.75;margin-top:2px">お題はランダム</span></button>
       <button class="ghost-btn" id="backSetupBtn" type="button">設定に戻る</button>
+      <button class="ghost-btn" id="resultBackupBtn" type="button">引き継ぎファイル（JSON）を保存</button>
     </div>
   </section>
 
-  <p class="version">ORDER CARD v0.9.7</p>
+  <p class="version">ORDER CARD v0.9.9</p>
 </main>
 
 <!-- 自分のカードの再確認モーダル -->
@@ -1042,7 +1051,7 @@
 <script>
 "use strict";
 /* ================================================================
-   Order Card v0.9.7
+   Order Card v0.9.9
    1台のスマホを回して遊ぶ、ito 風の協力カードゲームです。
    調整したい数値・色・お題は、すぐ下の「設定」ブロックに集めています。
    ================================================================ */
@@ -1748,6 +1757,11 @@ function renderSetupPlayers(){
     empty.textContent = "メンバーがいません。「メンバーを編集」から追加してください。";
     list.appendChild(empty);
   }
+  var restoreBtn = $("restoreBtn");
+  if (restoreBtn){
+    restoreBtn.style.display =
+      (!names.length && !inactiveNames.length && !sessions.length) ? "" : "none";
+  }
   $("playerCount").textContent = "（参加中" + names.length + "人" +
     (inactiveNames.length ? "・離脱中" + inactiveNames.length + "人" : "") + "）";
   updateSessionHint();
@@ -1931,6 +1945,15 @@ $("openMembersBtn").addEventListener("click", function(){
   renderMemberEdit();
   showScreen("members", 1);
 });
+$("restoreBtn").addEventListener("click", function(){
+  renderHistory();
+  showScreen("history", 1);
+  var panel = document.querySelector(".backup-panel");
+  if (panel) panel.scrollIntoView({ behavior: "smooth" });
+});
+if (navigator.storage && navigator.storage.persist){
+  navigator.storage.persist().catch(function(){});
+}
 $("membersBackBtn").addEventListener("click", function(){
   // 空欄の追加行は取り除いてから戻ります
   names = names.filter(function(name){ return name.trim(); });
@@ -3178,6 +3201,82 @@ function dealCards(){
   checkIndex = 0;
 }
 
+/* ---------- 途中のゲームの保存・再開 ----------
+   アプリを閉じたり消したりしても、カード確認・並べる途中から再開できます。
+   自動では再開せず、ホーム画面のボタンから再開します（のぞき見防止）。 */
+var GAME_STATE_KEY = "order-card-game-state-v1";
+function saveGameState(phase){
+  try {
+    localStorage.setItem(GAME_STATE_KEY, JSON.stringify({
+      phase: phase, players: players, cards: cards, sequence: sequence,
+      placeOrder: placeOrder, placeOrderPos: placeOrderPos,
+      checkIndex: checkIndex, currentTheme: currentTheme,
+      direction: direction, cardsPerPlayer: cardsPerPlayer,
+      placeMode: placeMode, pendingRoster: pendingRoster,
+      pendingSessionPlan: pendingSessionPlan,
+      startAsNewSession: startAsNewSession, savedAt: Date.now()
+    }));
+  } catch (e) {}
+}
+function clearGameState(){
+  try { localStorage.removeItem(GAME_STATE_KEY); } catch (e) {}
+  var box = $("resumeGameBox");
+  if (box) box.style.display = "none";
+}
+function loadGameState(){
+  try {
+    var st = JSON.parse(localStorage.getItem(GAME_STATE_KEY) || "null");
+    if (st && Array.isArray(st.players) && st.players.length >= 2 &&
+        Array.isArray(st.cards) && st.cards.length){
+      return st;
+    }
+  } catch (e) {}
+  return null;
+}
+function updateResumeBanner(){
+  var st = loadGameState();
+  var box = $("resumeGameBox");
+  if (!box) return;
+  if (!st){ box.style.display = "none"; return; }
+  box.style.display = "";
+  $("resumeGameText").textContent = "途中のゲームがあります（お題「" +
+    st.currentTheme + "」・" + st.players.length + "人・" +
+    (st.phase === "table" ? "並べる途中" : "カード確認の途中") + "）。";
+}
+$("resumeGameBtn").addEventListener("click", function(){
+  var st = loadGameState();
+  if (!st){ updateResumeBanner(); return; }
+  players = st.players;
+  cards = st.cards;
+  sequence = st.sequence || [];
+  placeOrder = st.placeOrder || [];
+  placeOrderPos = st.placeOrderPos || 0;
+  checkIndex = Math.min(st.checkIndex || 0, players.length - 1);
+  currentTheme = st.currentTheme || "";
+  pendingRoster = st.pendingRoster || null;
+  pendingSessionPlan = st.pendingSessionPlan || { mode: "new" };
+  startAsNewSession = !!st.startAsNewSession;
+  movingCardId = null;
+  selectedCardId = null;
+  resultJudged = false;
+  setDirection(st.direction);
+  setCardsPerPlayer(st.cardsPerPlayer);
+  setPlaceMode(st.placeMode);
+  savePlaceMode();
+  $("themeInput").value = currentTheme;
+  if (st.phase === "table"){
+    renderTable();
+    showScreen("table", 3);
+  } else {
+    renderCheckPass();
+    showScreen("check", 2);
+  }
+});
+$("discardGameBtn").addEventListener("click", function(){
+  armConfirm(this, "本当に破棄？もう一度タップ", function(){
+    clearGameState();
+  });
+});
 function startGame(){
   if (names.length < MIN_PLAYERS){
     showSetupError("メンバーが" + MIN_PLAYERS + "人以上必要です。「メンバーを編集」から追加してください。");
@@ -3224,6 +3323,7 @@ $("startBtn").addEventListener("click", startGame);
    2. カード確認（スマホを回す）
    ================================================================ */
 function renderCheckPass(){
+  saveGameState("check");
   var p = players[checkIndex];
   var myCards = cardsOf(p.id);
   $("checkProgress").textContent = (checkIndex + 1) + " / " + players.length + " 人目";
@@ -3353,6 +3453,7 @@ function renderNomination(nominated){
 }
 
 function renderTable(){
+  saveGameState("table");
   $("tableTheme").textContent = currentTheme;
   var bar = $("directionBar");
   bar.classList.toggle("desc", direction === "desc");
@@ -3696,6 +3797,7 @@ function updateManualOpen(resultCards){
 function judge(resultCards){
   if (resultJudged) return;
   resultJudged = true;
+  clearGameState();
   resultCards.forEach(function(card){
     card.parentElement.classList.remove("next");
     card.parentElement.classList.remove("tappable");
@@ -3795,6 +3897,9 @@ function judge(resultCards){
 }
 
 /* もう1回 / 設定に戻る */
+$("resultBackupBtn").addEventListener("click", function(){
+  exportBackup();
+});
 $("replayBtn").addEventListener("click", function(){
   currentTheme = pickTheme(currentTheme) || currentTheme;
   $("themeInput").value = currentTheme;
@@ -3803,6 +3908,7 @@ $("replayBtn").addEventListener("click", function(){
   showScreen("check", 2);
 });
 function backToSetup(){
+  clearGameState();
   renderSetupPlayers();
   showScreen("setup", 1);
 }
@@ -3856,6 +3962,7 @@ window.addEventListener("resize", function(){
 
 /* ---------- 初期表示 ---------- */
 renderSetupPlayers();
+updateResumeBanner();
 renderThemeList();
 updateHistoryBtn();
 updateSessionHint();
@@ -3864,11 +3971,7 @@ setOpenMode("auto");
 </script>
 
 <script>
-if ("serviceWorker" in navigator){
-  window.addEventListener("load", function(){
-    navigator.serviceWorker.register("sw.js").catch(function(){});
-  });
-}
+if ("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){});});}
 </script>
 </body>
 </html>
